@@ -1,0 +1,76 @@
+name: Build liuqin 6.18 ACK kernel
+
+on:
+  push:
+    branches: [liuqin-6.18-port]
+  workflow_dispatch:
+
+concurrency:
+  group: liuqin618-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout kernel
+        uses: actions/checkout@v4
+        with:
+          path: kernel
+          fetch-depth: 1
+
+      - name: Fetch liuqin config fragments
+        run: |
+          git clone --depth 1 https://github.com/yzddmr6/xiaomipad-6pro-mainline.git project
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu \
+            python3 ccache kmod rsync zstd lz4 cpio device-tree-compiler dwarves libdw-dev
+
+      - name: Configure
+        run: |
+          cd kernel
+          make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          sh scripts/kconfig/merge_config.sh -m -O out out/.config \
+            ../project/device/configs/liuqin-firstboot.config \
+            ../project/device/configs/liuqin-snap.config \
+            ../project/device/configs/liuqin-desktop.config \
+            ../project/device/configs/liuqin-desktop-compat.config \
+            ../project/device/configs/liuqin-sensors.config \
+            ../project/device/configs/liuqin-keyboard.config \
+            ../project/device/configs/liuqin-trim.config \
+            ../project/device/configs/liuqin-waydroid.config \
+            ../project/device/configs/liuqin-camera.config \
+            ../project/device/configs/liuqin-fingerprint.config \
+            ../project/device/configs/liuqin-diagnostics.config \
+            ../project/device/configs/liuqin-candidate.config
+          make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          cp out/.config out.config.final
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cd kernel
+          make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KCFLAGS=-Wno-error \
+            -j"$(nproc)" Image qcom/sm8475-xiaomi-liuqin.dtb modules \
+            2>&1 | tee ../build.log
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-6.18-build-${{ github.run_number }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            build.log
+            kernel/out/.config
+            kernel/out.config.final
+            kernel/out/arch/arm64/boot/Image
+            kernel/out/arch/arm64/boot/dts/qcom/sm8475-xiaomi-liuqin.dtb
+            kernel/out/System.map
+            kernel/out/vmlinux

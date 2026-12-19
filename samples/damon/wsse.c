@@ -87,10 +87,17 @@ static int damon_sample_wsse_start(void)
 	target->pid = target_pidp;
 
 	err = damon_start(&ctx, 1, true);
-	if (err)
+	if (err) {
+		damon_destroy_ctx(ctx);
 		return err;
+	}
 	repeat_call_control.data = ctx;
-	return damon_call(ctx, &repeat_call_control);
+	err = damon_call(ctx, &repeat_call_control);
+	if (err) {
+		damon_stop(&ctx, 1);
+		damon_destroy_ctx(ctx);
+	}
+	return err;
 }
 
 static void damon_sample_wsse_stop(void)
@@ -101,8 +108,6 @@ static void damon_sample_wsse_stop(void)
 		damon_destroy_ctx(ctx);
 	}
 }
-
-static bool init_called;
 
 static int damon_sample_wsse_enable_store(
 		const char *val, const struct kernel_param *kp)
@@ -115,6 +120,9 @@ static int damon_sample_wsse_enable_store(
 		return err;
 
 	if (enabled == is_enabled)
+		return 0;
+
+	if (!damon_initialized())
 		return 0;
 
 	if (enabled) {
@@ -131,7 +139,12 @@ static int __init damon_sample_wsse_init(void)
 {
 	int err = 0;
 
-	init_called = true;
+	if (!damon_initialized()) {
+		err = -ENOMEM;
+		if (enabled)
+			enabled = false;
+	}
+
 	if (enabled) {
 		err = damon_sample_wsse_start();
 		if (err)

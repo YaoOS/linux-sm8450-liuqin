@@ -53,10 +53,20 @@ extern const size_t modinfo_attrs_count;
 /* Provided by the linker */
 extern const struct kernel_symbol __start___ksymtab[];
 extern const struct kernel_symbol __stop___ksymtab[];
-extern const struct kernel_symbol __start___ksymtab_gpl[];
-extern const struct kernel_symbol __stop___ksymtab_gpl[];
 extern const u32 __start___kcrctab[];
-extern const u32 __start___kcrctab_gpl[];
+extern const u8 __start___kflagstab[];
+#ifdef CONFIG_MODULE_SIG_PROTECT
+struct protected_export {
+#ifdef CONFIG_HAVE_ARCH_PREL32_RELOCATIONS
+	int name_offset;
+#else
+	const char *name;
+#endif
+};
+
+extern const struct protected_export __start___kexporttab[];
+extern const struct protected_export __stop___kexporttab[];
+#endif
 
 #define KMOD_PATH_LEN 256
 extern char modprobe_path[];
@@ -110,6 +120,7 @@ struct find_symbol_arg {
 	const u32 *crc;
 	const struct kernel_symbol *sym;
 	enum mod_license license;
+	bool is_protected;
 };
 
 /* modules using other modules */

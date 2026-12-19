@@ -141,7 +141,12 @@
 
 #define OVERFLOW_STACK_SIZE	SZ_4K
 
+#if PAGE_SIZE == SZ_4K
+#define NVHE_STACK_SHIFT       (PAGE_SHIFT + 1)
+#else
 #define NVHE_STACK_SHIFT       PAGE_SHIFT
+#endif
+
 #define NVHE_STACK_SIZE        (UL(1) << NVHE_STACK_SHIFT)
 
 /*
@@ -238,6 +243,11 @@ extern s64			memstart_addr;
 /* PHYS_OFFSET - the physical address of the start of memory. */
 #define PHYS_OFFSET		({ VM_BUG_ON(memstart_addr & 1); memstart_addr; })
 
+#ifdef CONFIG_EXECMEM
+extern u64 module_direct_base;
+extern u64 module_plt_base;
+#endif
+
 /* the offset between the kernel virtual and physical mappings */
 extern u64			kimage_voffset;
 
@@ -308,6 +318,7 @@ static inline const void *__tag_set(const void *addr, u8 tag)
 #define arch_enable_tag_checks_sync()		mte_enable_kernel_sync()
 #define arch_enable_tag_checks_async()		mte_enable_kernel_async()
 #define arch_enable_tag_checks_asymm()		mte_enable_kernel_asymm()
+#define arch_enable_tag_checks_write_only()	mte_enable_kernel_store_only()
 #define arch_suppress_tag_checks_start()	mte_enable_tco()
 #define arch_suppress_tag_checks_stop()		mte_disable_tco()
 #define arch_force_async_tag_fault()		mte_check_tfsr_exit()

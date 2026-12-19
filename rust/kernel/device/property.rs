@@ -11,6 +11,7 @@ use crate::{
     alloc::KVec,
     bindings,
     error::{to_result, Result},
+    fmt,
     prelude::*,
     str::{CStr, CString},
     types::{ARef, Opaque},
@@ -68,16 +69,16 @@ impl FwNode {
         unsafe { bindings::is_of_node(self.as_raw()) }
     }
 
-    /// Returns an object that implements [`Display`](core::fmt::Display) for
+    /// Returns an object that implements [`Display`](fmt::Display) for
     /// printing the name of a node.
     ///
     /// This is an alternative to the default `Display` implementation, which
     /// prints the full path.
-    pub fn display_name(&self) -> impl core::fmt::Display + '_ {
+    pub fn display_name(&self) -> impl fmt::Display + '_ {
         struct FwNodeDisplayName<'a>(&'a FwNode);
 
-        impl core::fmt::Display for FwNodeDisplayName<'_> {
-            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        impl fmt::Display for FwNodeDisplayName<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 // SAFETY: `self` is valid by its type invariant.
                 let name = unsafe { bindings::fwnode_get_name(self.0.as_raw()) };
                 if name.is_null() {
@@ -87,7 +88,7 @@ impl FwNode {
                 // - `fwnode_get_name` returns null or a valid C string.
                 // - `name` was checked to be non-null.
                 let name = unsafe { CStr::from_char_ptr(name) };
-                write!(f, "{name}")
+                fmt::Display::fmt(name, f)
             }
         }
 
@@ -123,6 +124,49 @@ impl FwNode {
         };
         to_result(ret)?;
         Ok(ret as usize)
+    }
+
+    /// Returns firmware property `name` string array values in a [`KVec`].
+    pub fn property_read_string_array(&self, name: &CStr) -> Result<KVec<&CStr>> {
+        // SAFETY:
+        // - `self` and `name` are valid by their type invariants.
+        // - Passing a null pointer with `nval == 0` returns the array length.
+        let len = unsafe {
+            bindings::fwnode_property_read_string_array(
+                self.as_raw(),
+                name.as_char_ptr(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        to_result(len)?;
+        let len = len as usize;
+        if len == 0 {
+            return Ok(KVec::new());
+        }
+
+        let mut ptrs = KVec::with_capacity(len, GFP_KERNEL)?;
+        // SAFETY:
+        // - `self` and `name` are valid by their type invariants.
+        // - `ptrs` has capacity for `len` pointers.
+        let ret = unsafe {
+            bindings::fwnode_property_read_string_array(
+                self.as_raw(),
+                name.as_char_ptr(),
+                ptrs.as_mut_ptr(),
+                len,
+            )
+        };
+        to_result(ret)?;
+        // SAFETY: `ret` elements were initialized (`ret <= len`).
+        unsafe { ptrs.inc_len(ret as usize) };
+
+        let mut res = KVec::with_capacity(ptrs.len(), GFP_KERNEL)?;
+        for ptr in ptrs {
+            // SAFETY: `ptr` is a valid C string for at least the lifetime of `self`.
+            res.push(unsafe { CStr::from_char_ptr(ptr) }, GFP_KERNEL)?;
+        }
+        Ok(res)
     }
 
     /// Returns firmware property `name` integer array values in a [`KVec`].
@@ -351,8 +395,8 @@ impl FwNodeReferenceArgs {
     }
 }
 
-impl core::fmt::Debug for FwNodeReferenceArgs {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for FwNodeReferenceArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self.as_slice())
     }
 }
@@ -377,8 +421,8 @@ enum Node<'a> {
     Owned(ARef<FwNode>),
 }
 
-impl core::fmt::Display for FwNode {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for FwNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The logic here is the same as the one in lib/vsprintf.c
         // (fwnode_full_name_string).
 
@@ -413,9 +457,9 @@ impl core::fmt::Display for FwNode {
                 // SAFETY: `fwnode_get_name_prefix` returns null or a
                 // valid C string.
                 let prefix = unsafe { CStr::from_char_ptr(prefix) };
-                write!(f, "{prefix}")?;
+                fmt::Display::fmt(prefix, f)?;
             }
-            write!(f, "{}", fwnode.display_name())?;
+            fmt::Display::fmt(&fwnode.display_name(), f)?;
         }
 
         Ok(())

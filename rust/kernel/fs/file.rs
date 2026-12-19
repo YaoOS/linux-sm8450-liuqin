@@ -10,10 +10,17 @@
 use crate::{
     bindings,
     cred::Credential,
-    error::{code::*, Error, Result},
-    types::{ARef, AlwaysRefCounted, NotThreadSafe, Opaque},
+    error::{code::*, to_result, Error, Result},
+    fmt,
+    sync::aref::{ARef, AlwaysRefCounted},
+    types::{NotThreadSafe, Opaque},
 };
 use core::ptr;
+
+/// Primitive type representing the offset within a [`File`].
+///
+/// Type alias for `bindings::loff_t`.
+pub type Offset = bindings::loff_t;
 
 /// Flags associated with a [`File`].
 pub mod flags {
@@ -96,6 +103,18 @@ pub mod flags {
 
     /// File can be both read and written.
     pub const O_RDWR: u32 = bindings::O_RDWR;
+}
+
+/// Mode associated with a [`File`].
+pub mod mode {
+    /// File is open for reading.
+    pub const FMODE_READ: u32 = bindings::FMODE_READ;
+    /// File is open for writing.
+    pub const FMODE_WRITE: u32 = bindings::FMODE_WRITE;
+    /// File has read method(s).
+    pub const FMODE_CAN_READ: u32 = bindings::FMODE_CAN_READ;
+    /// File supports DIRECT_IO.
+    pub const FMODE_CAN_ODIRECT: u32 = bindings::FMODE_CAN_ODIRECT;
 }
 
 /// Wraps the kernel's `struct file`. Thread safe.
@@ -335,6 +354,27 @@ impl LocalFile {
         // FIXME(read_once): Replace with `read_once` when available on the Rust side.
         unsafe { core::ptr::addr_of!((*self.as_ptr()).f_flags).read_volatile() }
     }
+
+    /// Returns the mode associated with the file.
+    ///
+    /// The mode is a combination of the constants in [`mode`].
+    #[inline]
+    pub fn mode(&self) -> u32 {
+        // This `read_volatile` is intended to correspond to a READ_ONCE call.
+        //
+        // SAFETY: The file is valid because the shared reference guarantees a nonzero refcount.
+        //
+        // FIXME(read_once): Replace with `read_once` when available on the Rust side.
+        unsafe { core::ptr::addr_of!((*self.as_ptr()).f_mode).read_volatile() }
+    }
+
+    /// Returns the size of the file's inode in bytes.
+    #[inline]
+    pub fn i_size_read(&self) -> Offset {
+        // SAFETY: The file is valid because the shared reference guarantees a nonzero refcount, so
+        // `file_inode` returns a valid `struct inode` pointer for the duration of this call.
+        unsafe { bindings::i_size_read(bindings::file_inode(self.as_ptr())) }
+    }
 }
 
 impl File {
@@ -398,9 +438,8 @@ impl FileDescriptorReservation {
     pub fn get_unused_fd_flags(flags: u32) -> Result<Self> {
         // SAFETY: FFI call, there are no safety requirements on `flags`.
         let fd: i32 = unsafe { bindings::get_unused_fd_flags(flags) };
-        if fd < 0 {
-            return Err(Error::from_errno(fd));
-        }
+        to_result(fd)?;
+
         Ok(Self {
             fd: fd as u32,
             _not_send: NotThreadSafe,
@@ -447,9 +486,9 @@ impl Drop for FileDescriptorReservation {
     }
 }
 
-/// Represents the `EBADF` error code.
+/// Represents the [`EBADF`] error code.
 ///
-/// Used for methods that can only fail with `EBADF`.
+/// Used for methods that can only fail with [`EBADF`].
 #[derive(Copy, Clone, Eq, PartialEq)]
 pub struct BadFdError;
 
@@ -460,8 +499,8 @@ impl From<BadFdError> for Error {
     }
 }
 
-impl core::fmt::Debug for BadFdError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for BadFdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad("EBADF")
     }
 }

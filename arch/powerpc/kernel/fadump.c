@@ -112,7 +112,7 @@ void __init fadump_cma_init(void)
 		return;
 	}
 
-	rc = cma_init_reserved_mem(base, size, 0, "fadump_cma", &fadump_cma);
+	rc = cma_init_reserved_mem(base, size, 0, "fadump_cma", &fadump_cma, false);
 	if (rc) {
 		pr_err("Failed to init cma area for firmware-assisted dump,%d\n", rc);
 		/*
@@ -1746,6 +1746,9 @@ err_out:
 void __init fadump_setup_param_area(void)
 {
 	phys_addr_t range_start, range_end;
+
+	if (!fw_dump.fadump_enabled)
+		return;
 
 	if (!fw_dump.param_area_supported || fw_dump.dump_active)
 		return;

@@ -19,7 +19,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#include "../kselftest_harness.h"
+#include "kselftest_harness.h"
 #include "../filesystems/wrappers.h"
 #include "../pidfd/pidfd.h"
 
@@ -444,9 +444,6 @@ TEST_F(coredump, socket_detect_userspace_client)
 			goto out;
 
 		if (info.coredump_mask & PIDFD_COREDUMPED)
-			goto out;
-
-		if (read(fd_coredump, &c, 1) < 1)
 			goto out;
 
 		exit_code = EXIT_SUCCESS;

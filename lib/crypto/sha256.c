@@ -17,6 +17,7 @@
 #include <linux/string.h>
 #include <linux/unaligned.h>
 #include <linux/wordpart.h>
+#include "fips.h"
 
 static const struct sha256_block_state sha224_iv = {
 	.h = {
@@ -25,12 +26,19 @@ static const struct sha256_block_state sha224_iv = {
 	},
 };
 
-static const struct sha256_block_state sha256_iv = {
-	.h = {
-		SHA256_H0, SHA256_H1, SHA256_H2, SHA256_H3,
-		SHA256_H4, SHA256_H5, SHA256_H6, SHA256_H7,
+static const struct sha256_ctx initial_sha256_ctx = {
+	.ctx = {
+		.state = {
+			.h = {
+				SHA256_H0, SHA256_H1, SHA256_H2, SHA256_H3,
+				SHA256_H4, SHA256_H5, SHA256_H6, SHA256_H7,
+			},
+		},
+		.bytecount = 0,
 	},
 };
+
+#define sha256_iv (initial_sha256_ctx.ctx.state)
 
 static const u32 sha256_K[64] = {
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
@@ -148,7 +156,8 @@ sha256_blocks_generic(struct sha256_block_state *state,
 	memzero_explicit(W, sizeof(W));
 }
 
-#if defined(CONFIG_CRYPTO_LIB_SHA256_ARCH) && !defined(__DISABLE_EXPORTS)
+#if defined(CONFIG_CRYPTO_LIB_SHA256_ARCH) && \
+	(!defined(__DISABLE_EXPORTS) || defined(BUILD_FIPS140_KO))
 #include "sha256.h" /* $(SRCARCH)/sha256.h */
 #else
 #define sha256_blocks sha256_blocks_generic
@@ -164,18 +173,21 @@ static void __sha256_init(struct __sha256_ctx *ctx,
 
 void sha224_init(struct sha224_ctx *ctx)
 {
+	FIPS140_CALL(sha224_init, ctx);
 	__sha256_init(&ctx->ctx, &sha224_iv, 0);
 }
 EXPORT_SYMBOL_GPL(sha224_init);
 
 void sha256_init(struct sha256_ctx *ctx)
 {
+	FIPS140_CALL(sha256_init, ctx);
 	__sha256_init(&ctx->ctx, &sha256_iv, 0);
 }
 EXPORT_SYMBOL_GPL(sha256_init);
 
 void __sha256_update(struct __sha256_ctx *ctx, const u8 *data, size_t len)
 {
+	FIPS140_CALL(__sha256_update, ctx, data, len);
 	size_t partial = ctx->bytecount % SHA256_BLOCK_SIZE;
 
 	ctx->bytecount += len;
@@ -229,6 +241,7 @@ static void __sha256_final(struct __sha256_ctx *ctx,
 
 void sha224_final(struct sha224_ctx *ctx, u8 out[SHA224_DIGEST_SIZE])
 {
+	FIPS140_CALL(sha224_final, ctx, out);
 	__sha256_final(&ctx->ctx, out, SHA224_DIGEST_SIZE);
 	memzero_explicit(ctx, sizeof(*ctx));
 }
@@ -236,6 +249,7 @@ EXPORT_SYMBOL(sha224_final);
 
 void sha256_final(struct sha256_ctx *ctx, u8 out[SHA256_DIGEST_SIZE])
 {
+	FIPS140_CALL(sha256_final, ctx, out);
 	__sha256_final(&ctx->ctx, out, SHA256_DIGEST_SIZE);
 	memzero_explicit(ctx, sizeof(*ctx));
 }
@@ -243,6 +257,7 @@ EXPORT_SYMBOL(sha256_final);
 
 void sha224(const u8 *data, size_t len, u8 out[SHA224_DIGEST_SIZE])
 {
+	FIPS140_CALL(sha224, data, len, out);
 	struct sha224_ctx ctx;
 
 	sha224_init(&ctx);
@@ -253,6 +268,7 @@ EXPORT_SYMBOL(sha224);
 
 void sha256(const u8 *data, size_t len, u8 out[SHA256_DIGEST_SIZE])
 {
+	FIPS140_CALL(sha256, data, len, out);
 	struct sha256_ctx ctx;
 
 	sha256_init(&ctx);
@@ -261,8 +277,65 @@ void sha256(const u8 *data, size_t len, u8 out[SHA256_DIGEST_SIZE])
 }
 EXPORT_SYMBOL(sha256);
 
-/* pre-boot environment (as indicated by __DISABLE_EXPORTS) doesn't need HMAC */
-#ifndef __DISABLE_EXPORTS
+/*
+ * Pre-boot environments (as indicated by __DISABLE_EXPORTS being defined) just
+ * need the generic SHA-256 code.  Omit all other features from them.
+ */
+#if !defined(__DISABLE_EXPORTS) || defined(BUILD_FIPS140_KO)
+
+#ifndef sha256_finup_2x_arch
+static bool sha256_finup_2x_arch(const struct __sha256_ctx *ctx,
+				 const u8 *data1, const u8 *data2, size_t len,
+				 u8 out1[SHA256_DIGEST_SIZE],
+				 u8 out2[SHA256_DIGEST_SIZE])
+{
+	return false;
+}
+static bool sha256_finup_2x_is_optimized_arch(void)
+{
+	return false;
+}
+#endif
+
+/* Sequential fallback implementation of sha256_finup_2x() */
+static noinline_for_stack void sha256_finup_2x_sequential(
+	const struct __sha256_ctx *ctx, const u8 *data1, const u8 *data2,
+	size_t len, u8 out1[SHA256_DIGEST_SIZE], u8 out2[SHA256_DIGEST_SIZE])
+{
+	struct __sha256_ctx mut_ctx;
+
+	mut_ctx = *ctx;
+	__sha256_update(&mut_ctx, data1, len);
+	__sha256_final(&mut_ctx, out1, SHA256_DIGEST_SIZE);
+
+	mut_ctx = *ctx;
+	__sha256_update(&mut_ctx, data2, len);
+	__sha256_final(&mut_ctx, out2, SHA256_DIGEST_SIZE);
+}
+
+void sha256_finup_2x(const struct sha256_ctx *ctx, const u8 *data1,
+		     const u8 *data2, size_t len, u8 out1[SHA256_DIGEST_SIZE],
+		     u8 out2[SHA256_DIGEST_SIZE])
+{
+	FIPS140_CALL(sha256_finup_2x, ctx, data1, data2, len, out1, out2);
+
+	if (ctx == NULL)
+		ctx = &initial_sha256_ctx;
+
+	if (likely(sha256_finup_2x_arch(&ctx->ctx, data1, data2, len, out1,
+					out2)))
+		return;
+	sha256_finup_2x_sequential(&ctx->ctx, data1, data2, len, out1, out2);
+}
+EXPORT_SYMBOL_GPL(sha256_finup_2x);
+
+bool sha256_finup_2x_is_optimized(void)
+{
+	FIPS140_CALL(sha256_finup_2x_is_optimized);
+	return sha256_finup_2x_is_optimized_arch();
+}
+EXPORT_SYMBOL_GPL(sha256_finup_2x_is_optimized);
+
 static void __hmac_sha256_preparekey(struct sha256_block_state *istate,
 				     struct sha256_block_state *ostate,
 				     const u8 *raw_key, size_t raw_key_len,
@@ -299,6 +372,7 @@ static void __hmac_sha256_preparekey(struct sha256_block_state *istate,
 void hmac_sha224_preparekey(struct hmac_sha224_key *key,
 			    const u8 *raw_key, size_t raw_key_len)
 {
+	FIPS140_CALL(hmac_sha224_preparekey, key, raw_key, raw_key_len);
 	__hmac_sha256_preparekey(&key->key.istate, &key->key.ostate,
 				 raw_key, raw_key_len, &sha224_iv);
 }
@@ -307,6 +381,7 @@ EXPORT_SYMBOL_GPL(hmac_sha224_preparekey);
 void hmac_sha256_preparekey(struct hmac_sha256_key *key,
 			    const u8 *raw_key, size_t raw_key_len)
 {
+	FIPS140_CALL(hmac_sha256_preparekey, key, raw_key, raw_key_len);
 	__hmac_sha256_preparekey(&key->key.istate, &key->key.ostate,
 				 raw_key, raw_key_len, &sha256_iv);
 }
@@ -315,6 +390,7 @@ EXPORT_SYMBOL_GPL(hmac_sha256_preparekey);
 void __hmac_sha256_init(struct __hmac_sha256_ctx *ctx,
 			const struct __hmac_sha256_key *key)
 {
+	FIPS140_CALL(__hmac_sha256_init, ctx, key);
 	__sha256_init(&ctx->sha_ctx, &key->istate, SHA256_BLOCK_SIZE);
 	ctx->ostate = key->ostate;
 }
@@ -323,6 +399,7 @@ EXPORT_SYMBOL_GPL(__hmac_sha256_init);
 void hmac_sha224_init_usingrawkey(struct hmac_sha224_ctx *ctx,
 				  const u8 *raw_key, size_t raw_key_len)
 {
+	FIPS140_CALL(hmac_sha224_init_usingrawkey, ctx, raw_key, raw_key_len);
 	__hmac_sha256_preparekey(&ctx->ctx.sha_ctx.state, &ctx->ctx.ostate,
 				 raw_key, raw_key_len, &sha224_iv);
 	ctx->ctx.sha_ctx.bytecount = SHA256_BLOCK_SIZE;
@@ -332,6 +409,7 @@ EXPORT_SYMBOL_GPL(hmac_sha224_init_usingrawkey);
 void hmac_sha256_init_usingrawkey(struct hmac_sha256_ctx *ctx,
 				  const u8 *raw_key, size_t raw_key_len)
 {
+	FIPS140_CALL(hmac_sha256_init_usingrawkey, ctx, raw_key, raw_key_len);
 	__hmac_sha256_preparekey(&ctx->ctx.sha_ctx.state, &ctx->ctx.ostate,
 				 raw_key, raw_key_len, &sha256_iv);
 	ctx->ctx.sha_ctx.bytecount = SHA256_BLOCK_SIZE;
@@ -360,6 +438,7 @@ static void __hmac_sha256_final(struct __hmac_sha256_ctx *ctx,
 void hmac_sha224_final(struct hmac_sha224_ctx *ctx,
 		       u8 out[SHA224_DIGEST_SIZE])
 {
+	FIPS140_CALL(hmac_sha224_final, ctx, out);
 	__hmac_sha256_final(&ctx->ctx, out, SHA224_DIGEST_SIZE);
 }
 EXPORT_SYMBOL_GPL(hmac_sha224_final);
@@ -367,6 +446,7 @@ EXPORT_SYMBOL_GPL(hmac_sha224_final);
 void hmac_sha256_final(struct hmac_sha256_ctx *ctx,
 		       u8 out[SHA256_DIGEST_SIZE])
 {
+	FIPS140_CALL(hmac_sha256_final, ctx, out);
 	__hmac_sha256_final(&ctx->ctx, out, SHA256_DIGEST_SIZE);
 }
 EXPORT_SYMBOL_GPL(hmac_sha256_final);
@@ -374,6 +454,7 @@ EXPORT_SYMBOL_GPL(hmac_sha256_final);
 void hmac_sha224(const struct hmac_sha224_key *key,
 		 const u8 *data, size_t data_len, u8 out[SHA224_DIGEST_SIZE])
 {
+	FIPS140_CALL(hmac_sha224, key, data, data_len, out);
 	struct hmac_sha224_ctx ctx;
 
 	hmac_sha224_init(&ctx, key);
@@ -385,6 +466,7 @@ EXPORT_SYMBOL_GPL(hmac_sha224);
 void hmac_sha256(const struct hmac_sha256_key *key,
 		 const u8 *data, size_t data_len, u8 out[SHA256_DIGEST_SIZE])
 {
+	FIPS140_CALL(hmac_sha256, key, data, data_len, out);
 	struct hmac_sha256_ctx ctx;
 
 	hmac_sha256_init(&ctx, key);
@@ -397,6 +479,8 @@ void hmac_sha224_usingrawkey(const u8 *raw_key, size_t raw_key_len,
 			     const u8 *data, size_t data_len,
 			     u8 out[SHA224_DIGEST_SIZE])
 {
+	FIPS140_CALL(hmac_sha224_usingrawkey, raw_key, raw_key_len, data,
+		     data_len, out);
 	struct hmac_sha224_ctx ctx;
 
 	hmac_sha224_init_usingrawkey(&ctx, raw_key, raw_key_len);
@@ -409,6 +493,8 @@ void hmac_sha256_usingrawkey(const u8 *raw_key, size_t raw_key_len,
 			     const u8 *data, size_t data_len,
 			     u8 out[SHA256_DIGEST_SIZE])
 {
+	FIPS140_CALL(hmac_sha256_usingrawkey, raw_key, raw_key_len, data,
+		     data_len, out);
 	struct hmac_sha256_ctx ctx;
 
 	hmac_sha256_init_usingrawkey(&ctx, raw_key, raw_key_len);
@@ -416,12 +502,28 @@ void hmac_sha256_usingrawkey(const u8 *raw_key, size_t raw_key_len,
 	hmac_sha256_final(&ctx, out);
 }
 EXPORT_SYMBOL_GPL(hmac_sha256_usingrawkey);
-#endif /* !__DISABLE_EXPORTS */
 
-#ifdef sha256_mod_init_arch
+#if defined(sha256_mod_init_arch) || defined(CONFIG_CRYPTO_FIPS)
 static int __init sha256_mod_init(void)
 {
+#ifdef sha256_mod_init_arch
 	sha256_mod_init_arch();
+#endif
+	if (fips_enabled) {
+		/*
+		 * FIPS cryptographic algorithm self-test.  As per the FIPS
+		 * Implementation Guidance, testing HMAC-SHA256 satisfies the
+		 * test requirement for SHA-224, SHA-256, and HMAC-SHA224 too.
+		 */
+		u8 mac[SHA256_DIGEST_SIZE];
+
+		hmac_sha256_usingrawkey(fips_test_key, sizeof(fips_test_key),
+					fips_test_data, sizeof(fips_test_data),
+					mac);
+		fips140_inject_selftest_failure("hmac(sha256)", mac);
+		if (memcmp(fips_test_hmac_sha256_value, mac, sizeof(mac)) != 0)
+			panic("sha256: FIPS self-test failed\n");
+	}
 	return 0;
 }
 subsys_initcall(sha256_mod_init);
@@ -431,6 +533,8 @@ static void __exit sha256_mod_exit(void)
 }
 module_exit(sha256_mod_exit);
 #endif
+
+#endif /* !__DISABLE_EXPORTS */
 
 MODULE_DESCRIPTION("SHA-224, SHA-256, HMAC-SHA224, and HMAC-SHA256 library functions");
 MODULE_LICENSE("GPL");
