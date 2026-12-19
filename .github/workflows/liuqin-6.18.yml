@@ -47,7 +47,8 @@ jobs:
             ../project/device/configs/liuqin-camera.config \
             ../project/device/configs/liuqin-fingerprint.config \
             ../project/device/configs/liuqin-diagnostics.config \
-            ../project/device/configs/liuqin-candidate.config
+            ../project/device/configs/liuqin-candidate.config \
+            arch/arm64/configs/liuqin-android-6.18.config
           make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           cp out/.config out.config.final
 
