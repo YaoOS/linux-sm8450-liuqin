@@ -1933,9 +1933,7 @@
 	/* select-utmi-as-pipe-clk removed: it waives the QMP pipe clock and is
 	 * only valid for USB2-only operation. */
 	status = "okay";
-};
 
-&usb_1_dwc3 {
 	dr_mode = "otg";
 	usb-role-switch;
 	/*
